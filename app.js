@@ -49,7 +49,7 @@ const blankChar = (i) => ({
   body: blankImg(), face: blankImg(), face2: blankImg(),
 });
 const blankState = () => ({
-  v: 2, mode: 2, theme: 'white', accent: '#3182f6', scale: 2, showRel: true,
+  v: 3, mode: 2, theme: 'white', accent: '#3182f6', scale: 2, showRel: true,
   pair: { name: '', rel: '', ab: '', ba: '', source: '' },
   chars: [blankChar(0), blankChar(1)],
 });
@@ -89,14 +89,18 @@ function normalize(d) {
   const b = blankState();
   if (!d || typeof d !== 'object') return b;
   const out = { ...b, ...d, pair: { ...b.pair, ...(d.pair || {}) } };
+  const old = !(d.v >= 3); // 예전 저장본은 글자만 있으므로 HTML 로 바꿔 둠
   out.chars = [0, 1].map(i => {
     const c = (d.chars && d.chars[i]) || {};
     const o = { ...b.chars[i], ...c, body: { ...blankImg(), ...(c.body || {}) }, face: { ...blankImg(), ...(c.face || {}) }, face2: { ...blankImg(), ...(c.face2 || {}) } };
     ['hair', 'eye', 'eye2'].forEach(k => { o[k] = toCol(c[k], b.chars[i][k]); });
     o.sketches = Array.isArray(c.sketches) ? c.sketches.filter(s => s && SK[s.kind]).slice(0, SK_MAX).map(s => ({ kind: s.kind, label: String(s.label ?? SK[s.kind].label), doodle: String(s.doodle || '') })) : [];
     delete o.doodle; delete o.avBg;
+    RICH_C.forEach(k => { o[k] = String(o[k] ?? ''); if (old) o[k] = textToRich(o[k]); });
     return o;
   });
+  RICH_P.forEach(k => { out.pair[k] = String(out.pair[k] ?? ''); if (old) out.pair[k] = textToRich(out.pair[k]); });
+  out.v = 3;
   return out;
 }
 
@@ -119,7 +123,44 @@ function slotHTML(c, kind) {
   </div>`;
 }
 const ce = (attrs, ph, cls = '', multi = false) =>
-  `<div class="ce ${cls}" ${attrs} data-ph="${ph}" contenteditable="plaintext-only" spellcheck="false" ${multi ? 'data-multi' : ''}></div>`;
+  `<div class="ce ${cls}" ${attrs} data-ph="${ph}" contenteditable="${attrs.includes('data-rich') ? 'true' : 'plaintext-only'}" spellcheck="false" ${multi ? 'data-multi' : ''}></div>`;
+
+/* ---------- 글씨 꾸미기 (굵게 · 기울임 · 형광펜) ---------- */
+// 꾸밀 수 있는 칸은 <b> <i> <mark> <br> 만 담은 HTML 로 저장
+const RICH_C = ['features', 'outfit', 'ok', 'ng'], RICH_P = ['rel', 'ab', 'ba'];
+const escHTML = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const textToRich = s => escHTML(s || '').replace(/\n/g, '<br>');
+const FMT_TAGS = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', MARK: 'mark' };
+function richOf(root, multi = true) {
+  let out = '';
+  const walk = (n, open) => {
+    for (const k of n.childNodes) {
+      if (k.nodeType === 3) { out += escHTML(k.data.replace(/\u00a0/g, ' ')).replace(/\n/g, multi ? '<br>' : ' '); continue; }
+      if (k.nodeType !== 1) continue;
+      const tag = k.tagName;
+      if (tag === 'BR') { out += multi ? '<br>' : ' '; continue; }
+      if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+      const block = tag === 'DIV' || tag === 'P';
+      if (block && out && !/<br>$/.test(out)) out += multi ? '<br>' : ' ';
+      let t = FMT_TAGS[tag];
+      if (!t && tag === 'SPAN' && k.style) {
+        if (/bold|[6-9]00/.test(k.style.fontWeight)) t = 'b';
+        else if (k.style.fontStyle === 'italic') t = 'i';
+      }
+      if (t && !open.includes(t)) { out += `<${t}>`; walk(k, [...open, t]); out += `</${t}>`; }
+      else walk(k, open);
+    }
+  };
+  walk(root, []);
+  out = out.replace(/(<br>)+$/, '').replace(/<(b|i|mark)><\/\1>/g, '');
+  return root.textContent.trim() ? out : '';
+}
+function cleanRich(html, multi = true) {
+  const t = document.createElement('template');
+  t.innerHTML = String(html || '');
+  return richOf(t.content, multi);
+}
+
 
 const COLOR_PH = { hair: '머리색', eye: '눈색', eye2: '오른쪽 눈' };
 // 눈색 두 칸: 켜면 왼쪽 눈 / 오른쪽 눈, 끄면 다시 눈색 (직접 고친 이름은 그대로)
@@ -167,17 +208,17 @@ function charHTML(c) {
       <div class="colors">${colorHTML(c, 'hair')}${colorHTML(c, 'eye')}${colorHTML(c, 'eye2')}</div>
     </div>
     <div class="block okng">
-      <div class="okng-row ok"><span class="okng-k">OK</span>${ce(`data-c="${c}" data-f="ok"`, '캐릭터로 가능한 것 한 줄', 'okng-v')}</div>
-      <div class="okng-row ng"><span class="okng-k">NG</span>${ce(`data-c="${c}" data-f="ng"`, '캐릭터로 안 되는 것 한 줄', 'okng-v')}</div>
+      <div class="okng-row ok"><span class="okng-k">OK</span>${ce(`data-c="${c}" data-f="ok" data-rich`, '캐릭터로 가능한 것 한 줄', 'okng-v')}</div>
+      <div class="okng-row ng"><span class="okng-k">NG</span>${ce(`data-c="${c}" data-f="ng" data-rich`, '캐릭터로 안 되는 것 한 줄', 'okng-v')}</div>
     </div>
     <div class="block feat">
       <div class="block-title">주요 특징<button type="button" class="add-eye" data-add-sketch title="손 · 귀 · 원 그림판을 넣고 직접 그려요">+ 특징 그리기</button></div>
-      ${ce(`data-c="${c}" data-f="features"`, '예) 입술점 · 투톤 머리 · 피어싱 · 약지에 은반지', 'feat-text', true)}
+      ${ce(`data-c="${c}" data-f="features" data-rich`, '예) 입술점 · 투톤 머리 · 피어싱 · 약지에 은반지', 'feat-text', true)}
       <div class="sketches" data-sketches="${c}"></div>
     </div>
     <div class="block outfit">
       <div class="block-title">의상</div>
-      ${ce(`data-c="${c}" data-f="outfit"`, '예) 검은 후드 집업 · 은색 체인 목걸이 · 낡은 운동화', 'outfit-text', true)}
+      ${ce(`data-c="${c}" data-f="outfit" data-rich`, '예) 검은 후드 집업 · 은색 체인 목걸이 · 낡은 운동화', 'outfit-text', true)}
     </div>
   </section>`;
 }
@@ -190,17 +231,17 @@ function buildSheet() {
       <div class="pair-top">
         <div class="eyebrow">PAIR</div>
         ${ce('data-p="name"', '페어명', 'pair-name', true)}
-        ${ce('data-p="rel"', '#페어 특징 #마음껏', 'pair-tags', true)}
+        ${ce('data-p="rel" data-rich', '#페어 특징 #마음껏', 'pair-tags', true)}
       </div>
       <div class="rels">
         <div class="rel-line">
           <div class="rel-who" data-who="ab"></div>
-          ${ce('data-p="ab"', '서로를 어떻게 생각하는지', 'rel-text', true)}
+          ${ce('data-p="ab" data-rich', '서로를 어떻게 생각하는지', 'rel-text', true)}
           ${ARROW}
         </div>
         <div class="rel-line back">
           <div class="rel-who" data-who="ba"></div>
-          ${ce('data-p="ba"', '서로를 어떻게 생각하는지', 'rel-text', true)}
+          ${ce('data-p="ba" data-rich', '서로를 어떻게 생각하는지', 'rel-text', true)}
           ${ARROW}
         </div>
       </div>
@@ -219,7 +260,11 @@ function paintWho() {
 }
 
 /* ---------- 상태 → 화면 ---------- */
-function setText(el, v) { if (document.activeElement !== el) el.textContent = v || ''; }
+function setText(el, v) {
+  if (document.activeElement === el) return;
+  if (el.hasAttribute('data-rich')) el.innerHTML = cleanRich(v, el.hasAttribute('data-multi'));
+  else el.textContent = v || '';
+}
 function fieldValue(el) {
   if (el.dataset.p) return S.pair[el.dataset.p];
   const c = S.chars[+el.dataset.c];
@@ -305,6 +350,7 @@ function setSeg(seg, key, val) {
 sheet.addEventListener('input', e => {
   const el = e.target.closest('.ce');
   if (!el) return;
+  if (el.hasAttribute('data-rich')) { commitRich(el); return; }
   let v = el.innerText.replace(/ /g, ' ');
   if (!el.hasAttribute('data-multi')) v = v.replace(/\n/g, ' ');
   if (!v.trim()) { v = ''; if (el.innerHTML) el.innerHTML = ''; }
@@ -323,6 +369,16 @@ sheet.addEventListener('keydown', e => {
     e.preventDefault(); el.blur();
   }
   if (e.key === 'Escape') el.blur();
+  if (el.hasAttribute('data-rich') && !e.isComposing) {
+    if (e.key === 'Enter') { // 줄바꿈은 <br> 로 통일
+      e.preventDefault();
+      if (!document.execCommand('insertLineBreak')) document.execCommand('insertHTML', false, '<br>');
+      return;
+    }
+    const k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
+    const f = mod && !e.altKey ? (!e.shiftKey && k === 'b' ? 'b' : !e.shiftKey && k === 'i' ? 'i' : e.shiftKey && k === 'h' ? 'mark' : !e.shiftKey && k === 'u' ? 'u' : null) : null;
+    if (f) { e.preventDefault(); if (f !== 'u') applyFmt(f); } // 밑줄은 지원하지 않음
+  }
 });
 sheet.addEventListener('paste', e => {
   const el = e.target.closest('.ce');
@@ -346,6 +402,142 @@ sheet.addEventListener('focusout', e => {
     return;
   }
   if (!el.textContent.trim()) el.innerHTML = '';
+  if (el.hasAttribute('data-rich')) el.innerHTML = fieldValue(el) || '';
+});
+
+function commitRich(el) {
+  const v = richOf(el, el.hasAttribute('data-multi'));
+  if (!el.textContent.trim() && el.innerHTML) el.innerHTML = '';
+  if (el.dataset.p) S.pair[el.dataset.p] = v;
+  else S.chars[+el.dataset.c][el.dataset.f] = v;
+  save();
+}
+
+// 선택한 글자 범위
+function richSel() {
+  const s = getSelection();
+  if (!s.rangeCount || s.isCollapsed) return null;
+  const r = s.getRangeAt(0);
+  const n = r.commonAncestorContainer;
+  const el = (n.nodeType === 1 ? n : n.parentElement)?.closest('.ce[data-rich]');
+  if (!el || !sheet.contains(el)) return null;
+  return { el, r };
+}
+function selTexts(el, r) {
+  const out = [];
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let t; (t = w.nextNode());) {
+    if (!t.data.length || !r.intersectsNode(t)) continue;
+    if (t === r.endContainer && r.endOffset === 0) continue;
+    if (t === r.startContainer && r.startOffset >= t.data.length) continue;
+    out.push(t);
+  }
+  return out;
+}
+const inTag = (t, tag, el) => { for (let n = t.parentNode; n && n !== el; n = n.parentNode) if (n.nodeType === 1 && FMT_TAGS[n.tagName] === tag) return n; return null; };
+function textOffset(el, node, off) { // el 안에서 몇 번째 글자인지
+  const r = document.createRange(); r.selectNodeContents(el); r.setEnd(node, off);
+  return r.toString().length;
+}
+function pointAt(el, pos) {
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let last = null;
+  for (let t; (t = w.nextNode());) { if (pos <= t.data.length) return [t, pos]; pos -= t.data.length; last = t; }
+  return last ? [last, last.data.length] : [el, el.childNodes.length];
+}
+function fmtState() {
+  const x = richSel();
+  if (!x) return null;
+  const ts = selTexts(x.el, x.r).filter(t => t.data.trim());
+  const st = {};
+  ['b', 'i', 'mark'].forEach(f => { st[f] = ts.length > 0 && ts.every(t => inTag(t, f, x.el)); });
+  return st;
+}
+function liftOut(t, anc) { // t 를 조상 태그 anc 밖으로 꺼냄 (앞뒤는 그대로 anc 로 감쌈)
+  const doc = t.ownerDocument;
+  const before = doc.createRange(); before.setStart(anc, 0); before.setEndBefore(t);
+  const fb = before.extractContents();
+  if (fb.textContent) { const c = anc.cloneNode(false); c.appendChild(fb); anc.before(c); }
+  const after = doc.createRange(); after.setStartAfter(t); after.setEnd(anc, anc.childNodes.length);
+  const fa = after.extractContents();
+  if (fa.textContent) { const c = anc.cloneNode(false); c.appendChild(fa); anc.after(c); }
+  anc.replaceWith(...anc.childNodes);
+}
+function tidy(el) {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const n of [...el.querySelectorAll('*')]) {
+      if (n.tagName === 'BR') continue;
+      if (!n.textContent && !n.querySelector('br')) { n.remove(); changed = true; continue; }
+      const nx = n.nextSibling;
+      if (nx && nx.nodeType === 1 && nx.tagName === n.tagName && FMT_TAGS[n.tagName]) { n.append(...nx.childNodes); nx.remove(); changed = true; }
+      if (FMT_TAGS[n.tagName] && n.parentNode && inTag(n, FMT_TAGS[n.tagName], el)) { n.replaceWith(...n.childNodes); changed = true; }
+    }
+  }
+  el.normalize();
+}
+function applyFmt(f) {
+  const x = richSel();
+  if (!x) return;
+  const { el, r } = x;
+  const a = textOffset(el, r.startContainer, r.startOffset), z = textOffset(el, r.endContainer, r.endOffset);
+  // 선택 경계에서 글자 노드를 나눔
+  if (r.endContainer.nodeType === 3 && r.endOffset > 0 && r.endOffset < r.endContainer.data.length) r.endContainer.splitText(r.endOffset);
+  if (r.startContainer.nodeType === 3 && r.startOffset > 0 && r.startOffset < r.startContainer.data.length) {
+    const tail = r.startContainer.splitText(r.startOffset);
+    if (r.endContainer === r.startContainer) r.setEnd(tail, tail.data.length);
+    r.setStart(tail, 0);
+  }
+  const ts = selTexts(el, r);
+  const tags = f === 'clear' ? ['b', 'i', 'mark'] : [f];
+  const on = f !== 'clear' && !ts.filter(t => t.data.trim()).every(t => inTag(t, f, el));
+  for (const tag of tags) for (const t of ts) {
+    if (on) { if (!inTag(t, tag, el)) { const w = document.createElement(tag); t.before(w); w.appendChild(t); } }
+    else for (let anc; (anc = inTag(t, tag, el));) liftOut(t, anc);
+  }
+  tidy(el);
+  const [sn, so] = pointAt(el, a), [en, eo] = pointAt(el, z);
+  const s = getSelection(), nr = document.createRange();
+  nr.setStart(sn, so); nr.setEnd(en, eo);
+  s.removeAllRanges(); s.addRange(nr);
+  commitRich(el);
+  paintFmtbar();
+}
+
+// 글자를 고르면 뜨는 꾸미기 바
+const fmtbar = $('#fmtbar');
+const coarse = matchMedia('(pointer: coarse)');
+function paintFmtbar() {
+  const st = fmtState();
+  if (!st || rendering) { fmtbar.hidden = true; return; }
+  $$('[data-fmt]', fmtbar).forEach(b => { if (b.dataset.fmt in st) b.setAttribute('aria-pressed', String(st[b.dataset.fmt])); });
+  fmtbar.hidden = false;
+  const rects = [...getSelection().getRangeAt(0).getClientRects()].filter(q => q.width || q.height);
+  if (!rects.length) { fmtbar.hidden = true; return; }
+  const top = Math.min(...rects.map(q => q.top)), bottom = Math.max(...rects.map(q => q.bottom));
+  const left = Math.min(...rects.map(q => q.left)), right = Math.max(...rects.map(q => q.right));
+  const bw = fmtbar.offsetWidth, bh = fmtbar.offsetHeight, vw = innerWidth, gap = 10;
+  const appbar = $('.appbar')?.getBoundingClientRect().bottom || 0;
+  // 터치에서는 시스템 메뉴가 위에 뜨므로 아래쪽에 둠
+  let y = coarse.matches ? bottom + gap + 14 : top - bh - gap;
+  if (!coarse.matches && y < appbar + 6) y = bottom + gap;
+  if (y + bh > innerHeight - 6) y = top - bh - gap;
+  const x = Math.max(8, Math.min(vw - bw - 8, (left + right) / 2 - bw / 2));
+  fmtbar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
+let fmtRaf = 0;
+document.addEventListener('selectionchange', () => { cancelAnimationFrame(fmtRaf); fmtRaf = requestAnimationFrame(paintFmtbar); });
+fmtbar.addEventListener('pointerdown', e => e.preventDefault()); // 선택을 유지
+fmtbar.addEventListener('mousedown', e => e.preventDefault());
+fmtbar.addEventListener('click', e => { const b = e.target.closest('[data-fmt]'); if (b) applyFmt(b.dataset.fmt); });
+addEventListener('scroll', () => { if (!fmtbar.hidden) paintFmtbar(); }, true);
+addEventListener('resize', () => { if (!fmtbar.hidden) paintFmtbar(); });
+// 처음 한 번만 알려 줌
+sheet.addEventListener('focusin', e => {
+  if (!e.target.closest?.('.ce[data-rich]')) return;
+  try { if (localStorage.getItem('fmt-hint')) return; localStorage.setItem('fmt-hint', '1'); } catch { return; }
+  toast('글자를 골라서 굵게 · 기울임 · 형광펜을 써 보세요');
 });
 
 function parseColor(str) {
