@@ -49,7 +49,7 @@ const blankChar = (i) => ({
   body: blankImg(), face: blankImg(), face2: blankImg(),
 });
 const blankState = () => ({
-  v: 3, mode: 2, theme: 'white', accent: '#3182f6', scale: 2, showRel: true,
+  v: 3, mode: 2, theme: 'white', accent: '#3182f6', scale: 2, showRel: true, hl: 'yellow',
   pair: { name: '', rel: '', ab: '', ba: '', source: '' },
   chars: [blankChar(0), blankChar(1)],
 });
@@ -94,7 +94,7 @@ function normalize(d) {
     const c = (d.chars && d.chars[i]) || {};
     const o = { ...b.chars[i], ...c, body: { ...blankImg(), ...(c.body || {}) }, face: { ...blankImg(), ...(c.face || {}) }, face2: { ...blankImg(), ...(c.face2 || {}) } };
     ['hair', 'eye', 'eye2'].forEach(k => { o[k] = toCol(c[k], b.chars[i][k]); });
-    o.sketches = Array.isArray(c.sketches) ? c.sketches.filter(s => s && SK[s.kind]).slice(0, SK_MAX).map(s => ({ kind: s.kind, label: String(s.label ?? SK[s.kind].label), doodle: String(s.doodle || '') })) : [];
+    o.sketches = Array.isArray(c.sketches) ? c.sketches.filter(s => s && SK[s.kind]).slice(0, SK_MAX).map(s => ({ kind: s.kind, label: String(s.label ?? SK[s.kind].label), doodle: String(s.doodle || ''), note: String(s.note || '') })) : [];
     delete o.doodle; delete o.avBg;
     RICH_C.forEach(k => { o[k] = String(o[k] ?? ''); if (old) o[k] = textToRich(o[k]); });
     return o;
@@ -131,28 +131,54 @@ const RICH_C = ['features', 'outfit', 'ok', 'ng'], RICH_P = ['rel', 'ab', 'ba'];
 const escHTML = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const textToRich = s => escHTML(s || '').replace(/\n/g, '<br>');
 const FMT_TAGS = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', MARK: 'mark' };
+// 형광펜 색 (첫 번째가 기본)
+const HL = ['yellow', 'pink', 'green', 'blue', 'purple', 'orange'];
+const HL_NAME = { yellow: '노랑', pink: '분홍', green: '초록', blue: '하늘', purple: '보라', orange: '주황' };
+const hlOf = m => (HL.includes(m.dataset?.hl) ? m.dataset.hl : 'yellow');
+const BLOCK_END = /(<br>|<\/?[uo]l>|<\/?li>)$/;
 function richOf(root, multi = true) {
   let out = '';
   const walk = (n, open) => {
     for (const k of n.childNodes) {
-      if (k.nodeType === 3) { out += escHTML(k.data.replace(/\u00a0/g, ' ')).replace(/\n/g, multi ? '<br>' : ' '); continue; }
+      if (k.nodeType === 3) {
+        if (/^(UL|OL)$/.test(n.nodeName) && !k.data.trim()) continue;
+        out += escHTML(k.data.replace(/\u00a0/g, ' ')).replace(/\n/g, multi ? '<br>' : ' ');
+        continue;
+      }
       if (k.nodeType !== 1) continue;
       const tag = k.tagName;
-      if (tag === 'BR') { out += multi ? '<br>' : ' '; continue; }
-      if (tag === 'SCRIPT' || tag === 'STYLE') continue;
-      const block = tag === 'DIV' || tag === 'P';
-      if (block && out && !/<br>$/.test(out)) out += multi ? '<br>' : ' ';
+      if (tag === 'BR') { if (!multi) out += ' '; else if (!/<\/[uo]l>$/.test(out)) out += '<br>'; continue; }
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEMPLATE') continue;
+      if (multi && (tag === 'UL' || tag === 'OL')) { // 목록
+        const lt = tag.toLowerCase();
+        out = out.replace(/<br>$/, '') + `<${lt}>`;
+        walk(k, open);
+        out += `</${lt}>`;
+        continue;
+      }
+      if (multi && tag === 'LI' && /^(UL|OL)$/.test(n.nodeName)) {
+        out += '<li>'; walk(k, open); out = out.replace(/(<br>)+$/, '') + '</li>';
+        continue;
+      }
+      const block = /^(DIV|P|UL|OL|LI)$/.test(tag);
+      if (block && out && !BLOCK_END.test(out)) out += multi ? '<br>' : ' ';
       let t = FMT_TAGS[tag];
       if (!t && tag === 'SPAN' && k.style) {
         if (/bold|[6-9]00/.test(k.style.fontWeight)) t = 'b';
         else if (k.style.fontStyle === 'italic') t = 'i';
       }
-      if (t && !open.includes(t)) { out += `<${t}>`; walk(k, [...open, t]); out += `</${t}>`; }
-      else walk(k, open);
+      if (t && !open.includes(t)) {
+        const hl = t === 'mark' && hlOf(k) !== 'yellow' ? ` data-hl="${hlOf(k)}"` : '';
+        out += `<${t}${hl}>`; walk(k, [...open, t]); out += `</${t}>`;
+      } else walk(k, open);
     }
   };
   walk(root, []);
-  out = out.replace(/(<br>)+$/, '').replace(/<(b|i|mark)><\/\1>/g, '');
+  for (let prev; prev !== out;) {
+    prev = out;
+    out = out.replace(/(<br>)+$/, '').replace(/<(b|i|mark)( data-hl="\w+")?><\/\1>/g, '')
+      .replace(/<li>(<br>)*<\/li>/g, '').replace(/<(ul|ol)><\/\1>/g, '').replace(/<br>(<[uo]l>)/g, '$1');
+  }
   return root.textContent.trim() ? out : '';
 }
 function cleanRich(html, multi = true) {
@@ -269,6 +295,7 @@ function fieldValue(el) {
   if (el.dataset.p) return S.pair[el.dataset.p];
   const c = S.chars[+el.dataset.c];
   if (el.dataset.sk !== undefined) return c.sketches[+el.dataset.sk]?.label;
+  if (el.dataset.skNote !== undefined) return c.sketches[+el.dataset.skNote]?.note;
   if (el.dataset.hex) return c[el.dataset.hex];
   return c[el.dataset.f];
 }
@@ -350,7 +377,7 @@ function setSeg(seg, key, val) {
 sheet.addEventListener('input', e => {
   const el = e.target.closest('.ce');
   if (!el) return;
-  if (el.hasAttribute('data-rich')) { commitRich(el); return; }
+  if (el.hasAttribute('data-rich')) { if (e.inputType === 'insertText' && e.data === ' ') autoList(el); commitRich(el); return; }
   let v = el.innerText.replace(/ /g, ' ');
   if (!el.hasAttribute('data-multi')) v = v.replace(/\n/g, ' ');
   if (!v.trim()) { v = ''; if (el.innerHTML) el.innerHTML = ''; }
@@ -370,13 +397,21 @@ sheet.addEventListener('keydown', e => {
   }
   if (e.key === 'Escape') el.blur();
   if (el.hasAttribute('data-rich') && !e.isComposing) {
-    if (e.key === 'Enter') { // 줄바꿈은 <br> 로 통일
+    if (e.key === 'Enter') { // 줄바꿈은 <br> 로 통일 (목록 안에서는 다음 항목)
+      const at = getSelection().anchorNode;
+      if (el.hasAttribute('data-multi') && at && (at.nodeType === 1 ? at : at.parentElement).closest('li')) return;
       e.preventDefault();
       if (!document.execCommand('insertLineBreak')) document.execCommand('insertHTML', false, '<br>');
       return;
     }
     const k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
-    const f = mod && !e.altKey ? (!e.shiftKey && k === 'b' ? 'b' : !e.shiftKey && k === 'i' ? 'i' : e.shiftKey && k === 'h' ? 'mark' : !e.shiftKey && k === 'u' ? 'u' : null) : null;
+    if (e.key === 'Tab' && el.hasAttribute('data-multi')) { // 목록 들여쓰기
+      const at = getSelection().anchorNode;
+      if (at && (at.nodeType === 1 ? at : at.parentElement).closest('li')) {
+        e.preventDefault(); document.execCommand(e.shiftKey ? 'outdent' : 'indent'); return;
+      }
+    }
+    const f = mod && !e.altKey ? (!e.shiftKey && k === 'b' ? 'b' : !e.shiftKey && k === 'i' ? 'i' : e.shiftKey && k === 'h' ? 'mark' : e.shiftKey && (k === '8' || k === '*') ? 'ul' : e.shiftKey && (k === '7' || k === '&') ? 'ol' : !e.shiftKey && k === 'u' ? 'u' : null) : null;
     if (f) { e.preventDefault(); if (f !== 'u') applyFmt(f); } // 밑줄은 지원하지 않음
   }
 });
@@ -407,8 +442,9 @@ sheet.addEventListener('focusout', e => {
 
 function commitRich(el) {
   const v = richOf(el, el.hasAttribute('data-multi'));
-  if (!el.textContent.trim() && el.innerHTML) el.innerHTML = '';
+  if (!el.textContent.trim() && el.innerHTML && !el.querySelector('li')) el.innerHTML = '';
   if (el.dataset.p) S.pair[el.dataset.p] = v;
+  else if (el.dataset.skNote !== undefined) { const s = S.chars[+el.dataset.c].sketches[+el.dataset.skNote]; if (s) s.note = v; }
   else S.chars[+el.dataset.c][el.dataset.f] = v;
   save();
 }
@@ -451,6 +487,10 @@ function fmtState() {
   const ts = selTexts(x.el, x.r).filter(t => t.data.trim());
   const st = {};
   ['b', 'i', 'mark'].forEach(f => { st[f] = ts.length > 0 && ts.every(t => inTag(t, f, x.el)); });
+  const n = x.r.commonAncestorContainer, li = (n.nodeType === 1 ? n : n.parentElement).closest('li');
+  const list = li && x.el.contains(li) ? li.parentElement.tagName.toLowerCase() : '';
+  st.ul = list === 'ul'; st.ol = list === 'ol';
+  st.multi = x.el.hasAttribute('data-multi');
   return st;
 }
 function liftOut(t, anc) { // t 를 조상 태그 anc 밖으로 꺼냄 (앞뒤는 그대로 anc 로 감쌈)
@@ -471,16 +511,19 @@ function tidy(el) {
       if (n.tagName === 'BR') continue;
       if (!n.textContent && !n.querySelector('br')) { n.remove(); changed = true; continue; }
       const nx = n.nextSibling;
-      if (nx && nx.nodeType === 1 && nx.tagName === n.tagName && FMT_TAGS[n.tagName]) { n.append(...nx.childNodes); nx.remove(); changed = true; }
+      if (nx && nx.nodeType === 1 && nx.tagName === n.tagName && FMT_TAGS[n.tagName] && (n.tagName !== 'MARK' || hlOf(n) === hlOf(nx))) { n.append(...nx.childNodes); nx.remove(); changed = true; }
       if (FMT_TAGS[n.tagName] && n.parentNode && inTag(n, FMT_TAGS[n.tagName], el)) { n.replaceWith(...n.childNodes); changed = true; }
     }
   }
   el.normalize();
 }
-function applyFmt(f) {
+function applyFmt(f, color) {
+  if (f === 'ul' || f === 'ol') return toggleList(f);
   const x = richSel();
   if (!x) return;
   const { el, r } = x;
+  const hl = color || (HL.includes(S.hl) ? S.hl : 'yellow');
+  const isTag = (t, tag) => { const m = inTag(t, tag, el); return m && (tag !== 'mark' || hlOf(m) === hl) ? m : null; };
   const a = textOffset(el, r.startContainer, r.startOffset), z = textOffset(el, r.endContainer, r.endOffset);
   // 선택 경계에서 글자 노드를 나눔
   if (r.endContainer.nodeType === 3 && r.endOffset > 0 && r.endOffset < r.endContainer.data.length) r.endContainer.splitText(r.endOffset);
@@ -491,10 +534,15 @@ function applyFmt(f) {
   }
   const ts = selTexts(el, r);
   const tags = f === 'clear' ? ['b', 'i', 'mark'] : [f];
-  const on = f !== 'clear' && !ts.filter(t => t.data.trim()).every(t => inTag(t, f, el));
+  const on = f !== 'clear' && !ts.filter(t => t.data.trim()).every(t => isTag(t, f));
   for (const tag of tags) for (const t of ts) {
-    if (on) { if (!inTag(t, tag, el)) { const w = document.createElement(tag); t.before(w); w.appendChild(t); } }
-    else for (let anc; (anc = inTag(t, tag, el));) liftOut(t, anc);
+    if (on) {
+      if (isTag(t, tag)) continue;
+      for (let anc; (anc = inTag(t, tag, el));) liftOut(t, anc); // 다른 색 형광펜은 바꿔 칠함
+      const w = document.createElement(tag);
+      if (tag === 'mark' && hl !== 'yellow') w.dataset.hl = hl;
+      t.before(w); w.appendChild(t);
+    } else for (let anc; (anc = inTag(t, tag, el));) liftOut(t, anc);
   }
   tidy(el);
   const [sn, so] = pointAt(el, a), [en, eo] = pointAt(el, z);
@@ -505,14 +553,63 @@ function applyFmt(f) {
   paintFmtbar();
 }
 
+// 목록 (• / 1.)
+function toggleList(kind) {
+  const s = getSelection();
+  if (!s.rangeCount) return;
+  const n = s.getRangeAt(0).commonAncestorContainer;
+  const el = (n.nodeType === 1 ? n : n.parentElement)?.closest('.ce[data-rich][data-multi]');
+  if (!el) return;
+  document.execCommand(kind === 'ul' ? 'insertUnorderedList' : 'insertOrderedList');
+  $$('ul ul, ol ol, ul ol, ol ul', el).forEach(x => { if (x.parentElement.tagName !== 'LI') x.parentElement.closest('li')?.append(x); }); // 들여쓴 목록은 항목 안으로
+  commitRich(el);
+  paintFmtbar();
+}
+// 줄 맨 앞에 "- " · "* " · "• " 를 치면 글머리 목록, "1. " 은 번호 목록
+function autoList(el) {
+  if (!el.hasAttribute('data-multi')) return;
+  const s = getSelection();
+  if (!s.isCollapsed) return;
+  const t = s.anchorNode, o = s.anchorOffset;
+  if (!t || t.nodeType !== 3) return;
+  const m = t.data.slice(0, o).match(/^([-*•]|1[.)])[ \u00a0]$/);
+  if (!m) return;
+  const p = t.parentElement;
+  if (p !== el && p.tagName !== 'DIV') return; // 굵게 등 안쪽이거나 이미 목록이면 그대로
+  if (t.previousSibling && t.previousSibling.nodeName !== 'BR') return;
+  const pre = m[0].length;
+  // 먼저 목록으로 만들고 앞의 기호를 지움 (빈 칸에서도 되도록)
+  document.execCommand(m[1].startsWith('1') ? 'insertOrderedList' : 'insertUnorderedList');
+  const s2 = getSelection(), n2 = s2.anchorNode;
+  const li = n2 && (n2.nodeType === 1 ? n2 : n2.parentElement).closest('li');
+  if (!li) return;
+  const w = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+  const tt = w.nextNode();
+  if (!tt || !/^([-*•]|1[.)])[ \u00a0]/.test(tt.data)) return;
+  const r = document.createRange(); r.setStart(tt, 0); r.setEnd(tt, pre);
+  s2.removeAllRanges(); s2.addRange(r);
+  document.execCommand('delete');
+}
+
 // 글자를 고르면 뜨는 꾸미기 바
 const fmtbar = $('#fmtbar');
+const fmtPal = $('#fmt-pal');
+fmtPal.innerHTML = HL.map(k => `<button type="button" class="fmt-dot" data-hl="${k}" title="${HL_NAME[k]}" aria-label="형광펜 ${HL_NAME[k]}" aria-pressed="false"></button>`).join('');
+function paintHl() {
+  const cur = HL.includes(S.hl) ? S.hl : 'yellow';
+  fmtbar.dataset.hl = cur;
+  $$('.fmt-dot', fmtPal).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.hl === cur)));
+}
 const coarse = matchMedia('(pointer: coarse)');
 function paintFmtbar() {
   const st = fmtState();
   if (!st || rendering) { fmtbar.hidden = true; return; }
   $$('[data-fmt]', fmtbar).forEach(b => { if (b.dataset.fmt in st) b.setAttribute('aria-pressed', String(st[b.dataset.fmt])); });
+  fmtbar.classList.toggle('single', !st.multi);
+  paintHl();
+  const wasHidden = fmtbar.hidden;
   fmtbar.hidden = false;
+  if (wasHidden) setPal(false);
   const rects = [...getSelection().getRangeAt(0).getClientRects()].filter(q => q.width || q.height);
   if (!rects.length) { fmtbar.hidden = true; return; }
   const top = Math.min(...rects.map(q => q.top)), bottom = Math.max(...rects.map(q => q.bottom));
@@ -530,14 +627,23 @@ let fmtRaf = 0;
 document.addEventListener('selectionchange', () => { cancelAnimationFrame(fmtRaf); fmtRaf = requestAnimationFrame(paintFmtbar); });
 fmtbar.addEventListener('pointerdown', e => e.preventDefault()); // 선택을 유지
 fmtbar.addEventListener('mousedown', e => e.preventDefault());
-fmtbar.addEventListener('click', e => { const b = e.target.closest('[data-fmt]'); if (b) applyFmt(b.dataset.fmt); });
+function setPal(open) {
+  fmtPal.hidden = !open;
+  $('[data-fmt-pal]', fmtbar).setAttribute('aria-expanded', String(open));
+}
+fmtbar.addEventListener('click', e => {
+  const dot = e.target.closest('.fmt-dot');
+  if (dot) { S.hl = dot.dataset.hl; save(); applyFmt('mark', S.hl); setPal(false); return; }
+  if (e.target.closest('[data-fmt-pal]')) { setPal(fmtPal.hidden); paintFmtbar(); return; }
+  const b = e.target.closest('[data-fmt]'); if (b) applyFmt(b.dataset.fmt);
+});
 addEventListener('scroll', () => { if (!fmtbar.hidden) paintFmtbar(); }, true);
 addEventListener('resize', () => { if (!fmtbar.hidden) paintFmtbar(); });
 // 처음 한 번만 알려 줌
 sheet.addEventListener('focusin', e => {
   if (!e.target.closest?.('.ce[data-rich]')) return;
-  try { if (localStorage.getItem('fmt-hint')) return; localStorage.setItem('fmt-hint', '1'); } catch { return; }
-  toast('글자를 골라서 굵게 · 기울임 · 형광펜을 써 보세요');
+  try { if (localStorage.getItem('fmt-hint2')) return; localStorage.setItem('fmt-hint2', '1'); } catch { return; }
+  toast('글자를 고르면 꾸미기 바가 떠요 · 줄 앞에 - 를 치면 목록');
 });
 
 function parseColor(str) {
@@ -706,9 +812,11 @@ function paintSketches() {
     box.innerHTML = list.map((s, i) => `<div class="sk">
       <button type="button" class="sk-pad" data-sk-open="${i}" aria-label="${s.label || SK[s.kind].label} 그리기">${tplSVG(s.kind)}${s.doodle ? `<img alt="" src="${s.doodle}">` : ''}</button>
       ${ce(`data-c="${c}" data-sk="${i}"`, SK[s.kind].label, 'sk-cap')}
+      ${ce(`data-c="${c}" data-sk-note="${i}" data-rich`, '설명 (선택)', 'sk-note', true)}
       <button type="button" class="sk-del" data-sk-del="${i}" title="이 그림 칸 지우기" aria-label="그림 칸 지우기">${ICON.minus}</button>
     </div>`).join('');
     $$('.sk-cap', box).forEach(el => { el.textContent = list[+el.dataset.sk].label; });
+    $$('.sk-note', box).forEach(el => { el.innerHTML = cleanRich(list[+el.dataset.skNote].note); });
     if (probeCE !== 'plaintext-only') $$('.ce', box).forEach(el => { el.contentEditable = 'true'; });
     const add = $('[data-add-sketch]', box.closest('.char'));
     add.hidden = list.length >= SK_MAX;
